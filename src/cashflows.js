@@ -52,7 +52,7 @@ export function Cashflows(intentToken, isIntegration) {
 			cardElements.cardcvc = cardCvcEl instanceof HTMLInputElement ? cardCvcEl : document.querySelector(cardCvcEl);
 
 			if (Object.keys(cardElements).filter(key => !(cardElements[key] instanceof HTMLInputElement)).length > 0) {
-				reject('Invalid element(s): ' + elements.join(','));
+				reject('Invalid element(s): ' + Object.keys(cardElements).filter(key => !(cardElements[key] instanceof HTMLInputElement)).join(','));
 				return;
 			}
 
@@ -259,7 +259,7 @@ export function Cashflows(intentToken, isIntegration) {
 	};
 
 	// https://developer.apple.com/documentation/apple_pay_on_the_web/applepaysession/
-	self.initApplePay = (targetEl) => {
+	self.initApplePay = (targetEl, buttonOptions) => {
 		return new Promise((resolve, reject) => {
 			var applePayElements = {};
 
@@ -270,8 +270,9 @@ export function Cashflows(intentToken, isIntegration) {
 			}
 
 			// Load the Apple Pay JS SDK so ApplePay also works in browsers other than Safari. Safari provides
-			// ApplePaySession natively, so the SDK is only loaded when it's missing.
-			const sdkLoaded = window.ApplePaySession ? Promise.resolve() : new Promise(resolveSdk => {
+			// ApplePaySession natively, so the SDK is only loaded when it's missing, unless the button is to be rendered
+			// by the library: the <apple-pay-button> element is defined by the SDK, also in Safari.
+			const sdkLoaded = (window.ApplePaySession && !buttonOptions) ? Promise.resolve() : new Promise(resolveSdk => {
 				const script = document.createElement('script');
 				script.addEventListener('load', () => resolveSdk(), { once: true });
 				script.addEventListener('error', () => resolveSdk(), { once: true });
@@ -288,9 +289,25 @@ export function Cashflows(intentToken, isIntegration) {
 					return;
 				}
 
+				if (buttonOptions && !applePayElements.applePayEl.querySelector('apple-pay-button')) {
+					// A click on the rendered button bubbles up to the target element, which starts the payment session.
+					var applePayButton = document.createElement('apple-pay-button');
+					applePayButton.setAttribute('buttonstyle', buttonOptions.buttonStyle || 'black');
+					applePayButton.setAttribute('type', buttonOptions.type || 'plain');
+					if (buttonOptions.locale) {
+						applePayButton.setAttribute('locale', buttonOptions.locale);
+					}
+					applePayElements.applePayEl.appendChild(applePayButton);
+				}
+
 				applePayElements.applePayEl.addEventListener('click', () => {
 					if (!self._checkoutPromiseSettlers) {
 						self._log('Checkout was not started.');
+						return;
+					}
+
+					// Elements other than a button don't block clicks when disabled, so prevent a second session.
+					if (applePayElements.applePayEl.hasAttribute('disabled')) {
 						return;
 					}
 
@@ -310,6 +327,14 @@ export function Cashflows(intentToken, isIntegration) {
 								session.completeMerchantValidation({});
 								self._checkoutPromiseSettlers.reject(error.message)
 							});
+					};
+
+					// The customer closed the payment sheet: allow a retry and notify the host page. The checkout promise
+					// is intentionally left untouched.
+					session.oncancel = () => {
+						applePayElements.applePayEl.removeAttribute('disabled');
+						self._log('ApplePay was cancelled by the user.');
+						window.dispatchEvent(new Event('cfbc:apple-pay-cancelled'));
 					};
 
 					session.onpaymentauthorized = event => {

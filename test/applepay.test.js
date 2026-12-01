@@ -17,6 +17,9 @@ function defineApplePaySession(sessions, capabilityStatus) {
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 describe('ApplePay', function() {
+	// The first jsdom initialisation can be slow on a cold start.
+	this.timeout(60000);
+
 	let sessions;
 
 	beforeEach(function() {
@@ -40,7 +43,81 @@ describe('ApplePay', function() {
 			.then(() => {
 				assert.ok(!document.querySelector('#apple-pay').hasAttribute('hidden'), 'should show the button');
 				assert.equal(document.querySelectorAll('script').length, 0, 'should not load the SDK when ApplePaySession exists');
+				assert.equal(document.querySelectorAll('apple-pay-button').length, 0, 'should not render a button without buttonOptions');
 			});
+	});
+
+	it('renders the Apple button with the given options and starts a session when it is clicked', function() {
+		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
+		let cashflows = new Cashflows('valid-token-mock', true);
+
+		let initialised = cashflows.initApplePay('#apple-pay', { buttonStyle: 'white-outline', type: 'buy', locale: 'nl-NL' });
+		let script = document.querySelector('script');
+		assert.ok(script, 'should load the SDK also when ApplePaySession exists');
+		assert.equal(script.getAttribute('src'), SDK_URL, 'should load the Apple SDK');
+		script.dispatchEvent(new window.Event('load'));
+
+		return initialised
+			.then(() => {
+				cashflows.checkout();
+				return wait(100);
+			})
+			.then(() => {
+				let target = document.querySelector('#apple-pay');
+				let button = target.querySelector('apple-pay-button');
+				assert.ok(button, 'should render the button inside the target');
+				assert.equal(button.getAttribute('buttonstyle'), 'white-outline');
+				assert.equal(button.getAttribute('type'), 'buy');
+				assert.equal(button.getAttribute('locale'), 'nl-NL');
+				assert.ok(!target.hasAttribute('hidden'), 'should show the target');
+
+				button.click();
+				assert.equal(sessions.length, 1, 'should start a session when the rendered button is clicked');
+				assert.ok(target.hasAttribute('disabled'), 'should disable the target while the session is active');
+
+				button.click();
+				assert.equal(sessions.length, 1, 'should not start a second session while one is active');
+			});
+	});
+
+	it('uses default button options', function() {
+		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
+		let cashflows = new Cashflows('valid-token-mock', true);
+
+		let initialised = cashflows.initApplePay('#apple-pay', {});
+		document.querySelector('script').dispatchEvent(new window.Event('load'));
+
+		return initialised.then(() => {
+			let button = document.querySelector('#apple-pay apple-pay-button');
+			assert.equal(button.getAttribute('buttonstyle'), 'black');
+			assert.equal(button.getAttribute('type'), 'plain');
+			assert.ok(!button.hasAttribute('locale'), 'should not set a locale by default');
+		});
+	});
+
+	it('re-enables the target and dispatches an event when the sheet is cancelled', function() {
+		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
+		let cashflows = new Cashflows('valid-token-mock', true);
+		let events = 0;
+		let settled = false;
+		window.addEventListener('cfbc:apple-pay-cancelled', () => events++);
+
+		return cashflows.initApplePay('#apple-pay')
+			.then(() => {
+				cashflows.checkout().then(() => settled = true, () => settled = true);
+				return wait(100);
+			})
+			.then(() => {
+				let target = document.querySelector('#apple-pay');
+				target.click();
+				assert.ok(target.hasAttribute('disabled'), 'should disable the target on click');
+
+				sessions[0].oncancel();
+				assert.ok(!target.hasAttribute('disabled'), 'should re-enable the target');
+				assert.equal(events, 1, 'should dispatch the cancelled event once');
+				return wait(50);
+			})
+			.then(() => assert.ok(!settled, 'should not settle the checkout promise'));
 	});
 
 	it('loads the Apple SDK when ApplePaySession is missing and offers ApplePay for unknown credential status', function() {
