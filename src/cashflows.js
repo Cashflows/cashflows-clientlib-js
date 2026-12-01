@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 const CASHFLOWS_CLASSNAME_PREFIX = 'cf-';
 const CASHFLOWS_INTEGRATION_ENDPOINT = 'https://gateway-int.cashflows.com/';
 const CASHFLOWS_PRODUCTION_ENDPOINT = 'https://gateway.cashflows.com/';
+const CASHFLOWS_APPLEPAY_SDK_URL = 'https://applepay.cdn-apple.com/jsapi/1.latest/apple-pay-sdk.js';
 const CASHFLOWS_CARD_LIST_ITEM_TEMPLATE =
 	'<li class="' + CASHFLOWS_CLASSNAME_PREFIX + 'card-list-item">'
 	+ '<input type="radio" name="card-list-item" id="card-list-item-index-{index}" value="{encryptedCardData}" class="' + CASHFLOWS_CLASSNAME_PREFIX + 'card-list-radio">'
@@ -268,73 +269,84 @@ export function Cashflows(intentToken, isIntegration) {
 				return;
 			}
 
-			// Silently fail if ApplePay is not available.
-			if (!window.ApplePaySession || !ApplePaySession.canMakePayments()) {
-				self._log('ApplePay not available on this device.');
-				resolve();
-				return;
-			}
+			// Load the Apple Pay JS SDK so ApplePay also works in browsers other than Safari. Safari provides
+			// ApplePaySession natively, so the SDK is only loaded when it's missing.
+			const sdkLoaded = window.ApplePaySession ? Promise.resolve() : new Promise(resolveSdk => {
+				const script = document.createElement('script');
+				script.addEventListener('load', () => resolveSdk(), { once: true });
+				script.addEventListener('error', () => resolveSdk(), { once: true });
+				script.src = CASHFLOWS_APPLEPAY_SDK_URL;
+				script.crossOrigin = 'anonymous';
+				document.head.appendChild(script);
+			});
 
-			applePayElements.applePayEl.addEventListener('click', () => {
-				if (!self._checkoutPromiseSettlers) {
-					self._log('Checkout was not started.');
+			sdkLoaded.then(() => {
+				// Silently fail if ApplePay is not available.
+				if (!window.ApplePaySession) {
+					self._log('ApplePay not available on this device.');
+					resolve();
 					return;
 				}
 
-				applePayElements.applePayEl.setAttribute('disabled', '');
+				applePayElements.applePayEl.addEventListener('click', () => {
+					if (!self._checkoutPromiseSettlers) {
+						self._log('Checkout was not started.');
+						return;
+					}
 
-				var session = new ApplePaySession(1, self._applePayElements.paymentData);
+					applePayElements.applePayEl.setAttribute('disabled', '');
 
-				session.onvalidatemerchant = event => {
-					// This is called by Apple with some data that we need to process server side.
-					var requestData = new FormData();
-					requestData.append('validationUrl', event.validationURL);
-					requestData.append('partnerMerchantIdentifier', self._applePayElements.paymentData.partnerMerchantIdentifier);
-					requestData.append('domain', window.location.hostname);
-					self._apiRequest('post', 'payment/apple-pay/validate-merchant?token=' + self._intentToken, requestData)
-						.then(responseData => session.completeMerchantValidation(responseData))
-						.catch(error => {
-							session.completeMerchantValidation({});
-							self._checkoutPromiseSettlers.reject(error.message)
-						});
-				};
+					var session = new ApplePaySession(1, self._applePayElements.paymentData);
 
-				session.onpaymentauthorized = event => {
-					// For reasons only known to Apple, when we say FAILURE, the payment sheet remains open, hence we're always
-					// responding with a success. To not mix the events up, we're adding a slight delay before we start calling
-					// our start payment method (the sheet will slide out of view first and then a possible error or success
-					// message will be shown).
-					session.completePayment(ApplePaySession.STATUS_SUCCESS);
-					setTimeout(() => self._startPayment({
-						ApplePayTokenJson: JSON.stringify(event.payment.token)
-					}), 2000);
-				};
+					session.onvalidatemerchant = event => {
+						// This is called by Apple with some data that we need to process server side.
+						var requestData = new FormData();
+						requestData.append('validationUrl', event.validationURL);
+						requestData.append('partnerMerchantIdentifier', self._applePayElements.paymentData.partnerMerchantIdentifier);
+						requestData.append('domain', window.location.hostname);
+						self._apiRequest('post', 'payment/apple-pay/validate-merchant?token=' + self._intentToken, requestData)
+							.then(responseData => session.completeMerchantValidation(responseData))
+							.catch(error => {
+								session.completeMerchantValidation({});
+								self._checkoutPromiseSettlers.reject(error.message)
+							});
+					};
 
-				session.begin();
+					session.onpaymentauthorized = event => {
+						// For reasons only known to Apple, when we say FAILURE, the payment sheet remains open, hence we're always
+						// responding with a success. To not mix the events up, we're adding a slight delay before we start calling
+						// our start payment method (the sheet will slide out of view first and then a possible error or success
+						// message will be shown).
+						session.completePayment(ApplePaySession.STATUS_SUCCESS);
+						setTimeout(() => self._startPayment({
+							ApplePayTokenJson: JSON.stringify(event.payment.token)
+						}), 2000);
+					};
+
+					session.begin();
+				});
+
+				self._applePayElements = applePayElements;
+
+				// Only continue when the checkoutIntentPromise resolves and thus intent has been validated.
+				self._checkoutIntentPromises.push(() =>
+					self._apiRequest('post', 'payment/apple-pay/get-payment-request?token=' + self._intentToken)
+						.then(responseData => {
+							self._applePayElements.paymentData = responseData;
+							// ApplePay is offered unless it is reported as unsupported. 'paymentCredentialStatusUnknown' is returned
+							// by third-party browsers and ApplePay should still be offered there.
+							ApplePaySession.applePayCapabilities(self._applePayElements.paymentData.partnerMerchantIdentifier)
+								.then(capabilities => {
+									if (capabilities.paymentCredentialStatus !== 'applePayUnsupported') {
+										self._applePayElements.applePayEl.removeAttribute('hidden');
+									}
+								})
+						})
+				);
+
+				self._log('ApplePay was initialised.');
+				resolve();
 			});
-
-			self._applePayElements = applePayElements;
-
-			// Only continue when the checkoutIntentPromise resolves and thus intent has been validated.
-			self._checkoutIntentPromises.push(() =>
-				self._apiRequest('post', 'payment/apple-pay/get-payment-request?token=' + self._intentToken)
-					.then(responseData => {
-						self._applePayElements.paymentData = responseData;
-						// This method will return false if the domain isn't verified by apple - check this if it continues to return
-						// false - apple regularly refreshes the domain verification.
-						// It also happens that canMakePaymentsWithActiveCard returns false if no billing address has been setup with the card,
-						// therefore the additional check using canMakePayments is also used and will show the button on all Apple devices.
-						ApplePaySession.canMakePaymentsWithActiveCard(self._applePayElements.paymentData.partnerMerchantIdentifier)
-							.then(canMakePayments => {
-								if (canMakePayments || ApplePaySession.canMakePayments) {
-									self._applePayElements.applePayEl.removeAttribute('hidden');
-								}
-							})
-					})
-			);
-
-			self._log('ApplePay was initialised.');
-			resolve();
 		});
 	};
 

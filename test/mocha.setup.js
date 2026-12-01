@@ -8,6 +8,7 @@ before(function() {
             data: { token: 'valid-token-mock', 'paymentStatus': 'Pending' }
         })
         .onGet("api/gateway/payment-intents/invalid-token-mock").reply(404)
+		.onPost("payment/apple-pay/get-payment-request?token=valid-token-mock").reply(200, { partnerMerchantIdentifier: 'merchant.mock' })
 		.onPost("api/gateway/payment-intents/valid-token-mock/payments").reply(config => {
 			return [ 200, { data: { paymentStatus: 'Paid', requestData: JSON.parse(config.data) } } ];
 		})
