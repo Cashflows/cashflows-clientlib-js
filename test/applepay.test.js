@@ -6,11 +6,16 @@ const Cashflows = require('../dist/cashflows-clientlib.js').Cashflows;
 
 const SDK_URL = 'https://applepay.cdn-apple.com/jsapi/1.latest/apple-pay-sdk.js';
 
-function defineApplePaySession(sessions, capabilityStatus) {
+function defineApplePaySession(sessions, capabilities) {
 	window.ApplePaySession = global.ApplePaySession = class {
 		constructor() { sessions.push(this); }
 		begin() {}
-		static applePayCapabilities() { return Promise.resolve({ paymentCredentialStatus: capabilityStatus }); }
+		completeMerchantValidation(data) { this.merchantValidation = data; }
+		static applePayCapabilities() {
+			return capabilities instanceof Error
+				? Promise.reject(capabilities)
+				: Promise.resolve({ paymentCredentialStatus: capabilities });
+		}
 	};
 }
 
@@ -21,25 +26,33 @@ describe('ApplePay', function() {
 	this.timeout(60000);
 
 	let sessions;
+	let logs;
+
+	// Initialises ApplePay and starts the checkout, which runs the intent step that offers ApplePay.
+	const start = (cashflows, buttonOptions) => {
+		return cashflows.initApplePay('#apple-pay', buttonOptions).then(() => {
+			cashflows.checkout().catch(() => {});
+			return wait(100);
+		});
+	};
 
 	beforeEach(function() {
 		sessions = [];
+		logs = [];
 		jsdom('<!DOCTYPE html><html><head></head><body><button id="apple-pay" hidden></button></body></html>');
+		this.log = console.log;
+		console.log = message => logs.push(message);
 	});
 
 	afterEach(function() {
+		console.log = this.log;
 		delete global.ApplePaySession;
 	});
 
 	it('offers ApplePay without loading the SDK when ApplePaySession is available natively', function() {
 		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
-		let cashflows = new Cashflows('valid-token-mock', true);
 
-		return cashflows.initApplePay('#apple-pay')
-			.then(() => {
-				cashflows.checkout();
-				return wait(100);
-			})
+		return start(new Cashflows('valid-token-mock', true))
 			.then(() => {
 				assert.ok(!document.querySelector('#apple-pay').hasAttribute('hidden'), 'should show the button');
 				assert.equal(document.querySelectorAll('script').length, 0, 'should not load the SDK when ApplePaySession exists');
@@ -51,16 +64,14 @@ describe('ApplePay', function() {
 		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
 		let cashflows = new Cashflows('valid-token-mock', true);
 
-		let initialised = cashflows.initApplePay('#apple-pay', { buttonStyle: 'white-outline', type: 'buy', locale: 'nl-NL' });
-		let script = document.querySelector('script');
-		assert.ok(script, 'should load the SDK also when ApplePaySession exists');
-		assert.equal(script.getAttribute('src'), SDK_URL, 'should load the Apple SDK');
-		script.dispatchEvent(new window.Event('load'));
-
-		return initialised
+		let started = start(cashflows, { buttonStyle: 'white-outline', type: 'buy', locale: 'nl-NL' });
+		return wait(50)
 			.then(() => {
-				cashflows.checkout();
-				return wait(100);
+				let script = document.querySelector('script');
+				assert.ok(script, 'should load the SDK also when ApplePaySession exists');
+				assert.equal(script.getAttribute('src'), SDK_URL, 'should load the Apple SDK');
+				script.dispatchEvent(new window.Event('load'));
+				return started;
 			})
 			.then(() => {
 				let target = document.querySelector('#apple-pay');
@@ -82,17 +93,19 @@ describe('ApplePay', function() {
 
 	it('uses default button options', function() {
 		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
-		let cashflows = new Cashflows('valid-token-mock', true);
+		let started = start(new Cashflows('valid-token-mock', true), {});
 
-		let initialised = cashflows.initApplePay('#apple-pay', {});
-		document.querySelector('script').dispatchEvent(new window.Event('load'));
-
-		return initialised.then(() => {
-			let button = document.querySelector('#apple-pay apple-pay-button');
-			assert.equal(button.getAttribute('buttonstyle'), 'black');
-			assert.equal(button.getAttribute('type'), 'plain');
-			assert.ok(!button.hasAttribute('locale'), 'should not set a locale by default');
-		});
+		return wait(50)
+			.then(() => {
+				document.querySelector('script').dispatchEvent(new window.Event('load'));
+				return started;
+			})
+			.then(() => {
+				let button = document.querySelector('#apple-pay apple-pay-button');
+				assert.equal(button.getAttribute('buttonstyle'), 'black');
+				assert.equal(button.getAttribute('type'), 'plain');
+				assert.ok(!button.hasAttribute('locale'), 'should not set a locale by default');
+			});
 	});
 
 	it('re-enables the target and dispatches an event when the sheet is cancelled', function() {
@@ -120,50 +133,98 @@ describe('ApplePay', function() {
 			.then(() => assert.ok(!settled, 'should not settle the checkout promise'));
 	});
 
-	it('loads the Apple SDK when ApplePaySession is missing and offers ApplePay for unknown credential status', function() {
+	it('re-enables the target after a merchant validation failure', function() {
+		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
 		let cashflows = new Cashflows('valid-token-mock', true);
+		let rejected = null;
 
-		let initialised = cashflows.initApplePay('#apple-pay');
-		let script = document.querySelector('script');
-		assert.ok(script, 'should add the SDK script');
-		assert.equal(script.getAttribute('src'), SDK_URL, 'should load the Apple SDK');
-
-		// Simulate the SDK defining ApplePaySession once it has loaded.
-		defineApplePaySession(sessions, 'paymentCredentialStatusUnknown');
-		script.dispatchEvent(new window.Event('load'));
-
-		return initialised
+		return cashflows.initApplePay('#apple-pay')
 			.then(() => {
-				cashflows.checkout();
+				cashflows.checkout().catch(error => rejected = error);
 				return wait(100);
+			})
+			.then(() => {
+				let target = document.querySelector('#apple-pay');
+				target.click();
+				sessions[0].onvalidatemerchant({ validationURL: 'https://apple-pay-gateway.apple.com/validate' });
+				return wait(100).then(() => {
+					assert.ok(!target.hasAttribute('disabled'), 'should re-enable the target so the customer can retry');
+					assert.deepEqual(sessions[0].merchantValidation, {}, 'should complete the merchant validation with an empty object');
+					assert.ok(rejected, 'should reject the checkout');
+				});
+			});
+	});
+
+	it('loads the Apple SDK when ApplePaySession is missing and offers ApplePay for unknown credential status', function() {
+		let started = start(new Cashflows('valid-token-mock', true));
+
+		return wait(50)
+			.then(() => {
+				let script = document.querySelector('script');
+				assert.ok(script, 'should add the SDK script');
+				assert.equal(script.getAttribute('src'), SDK_URL, 'should load the Apple SDK');
+
+				// Simulate the SDK defining ApplePaySession once it has loaded.
+				defineApplePaySession(sessions, 'paymentCredentialStatusUnknown');
+				script.dispatchEvent(new window.Event('load'));
+				return started;
 			})
 			.then(() => {
 				assert.ok(!document.querySelector('#apple-pay').hasAttribute('hidden'), 'should show the button');
 			});
 	});
 
-	it('keeps the button hidden when ApplePay is unsupported', function() {
-		defineApplePaySession(sessions, 'applePayUnsupported');
-		let cashflows = new Cashflows('valid-token-mock', true);
+	it('offers ApplePay when the status is paymentCredentialsUnavailable', function() {
+		defineApplePaySession(sessions, 'paymentCredentialsUnavailable');
 
-		return cashflows.initApplePay('#apple-pay')
+		return start(new Cashflows('valid-token-mock', true))
 			.then(() => {
-				cashflows.checkout();
-				return wait(100);
-			})
-			.then(() => {
-				assert.ok(document.querySelector('#apple-pay').hasAttribute('hidden'), 'should keep the button hidden');
+				assert.ok(!document.querySelector('#apple-pay').hasAttribute('hidden'), 'should show the button');
 			});
 	});
 
-	it('resolves silently when the Apple SDK fails to load', function() {
-		let cashflows = new Cashflows('valid-token-mock', true);
+	it('keeps the button hidden and logs when ApplePay is unsupported', function() {
+		defineApplePaySession(sessions, 'applePayUnsupported');
 
-		let initialised = cashflows.initApplePay('#apple-pay');
-		document.querySelector('script').dispatchEvent(new window.Event('error'));
+		return start(new Cashflows('valid-token-mock', true))
+			.then(() => {
+				assert.ok(document.querySelector('#apple-pay').hasAttribute('hidden'), 'should keep the button hidden');
+				assert.ok(logs.includes('Apple Pay is not supported on this device or merchant.'), 'should log the unsupported case');
+			});
+	});
 
-		return initialised.then(() => {
-			assert.ok(document.querySelector('#apple-pay').hasAttribute('hidden'), 'should keep the button hidden');
-		});
+	it('logs and keeps the button hidden when the Apple SDK fails to load', function() {
+		let started = start(new Cashflows('valid-token-mock', true));
+
+		return wait(50)
+			.then(() => {
+				document.querySelector('script').dispatchEvent(new window.Event('error'));
+				return started;
+			})
+			.then(() => {
+				assert.ok(document.querySelector('#apple-pay').hasAttribute('hidden'), 'should keep the button hidden');
+				assert.ok(logs.includes('Apple Pay SDK could not be loaded.'), 'should log the load failure');
+				assert.ok(logs.includes('Apple Pay SDK loaded, but ApplePaySession is unavailable in this browser.'), 'should log the missing session');
+			});
+	});
+
+	it('logs when the capability check rejects', function() {
+		defineApplePaySession(sessions, new Error('capabilities failed'));
+
+		return start(new Cashflows('valid-token-mock', true))
+			.then(() => {
+				assert.ok(document.querySelector('#apple-pay').hasAttribute('hidden'), 'should keep the button hidden');
+				assert.ok(logs.includes('Apple Pay could not be initialized: capabilities failed'), 'should log the failure');
+			});
+	});
+
+	it('logs when get-payment-request fails', function() {
+		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
+
+		return start(new Cashflows('apple-request-failure-token', true))
+			.then(() => {
+				assert.ok(document.querySelector('#apple-pay').hasAttribute('hidden'), 'should keep the button hidden');
+				assert.ok(logs.some(message => message.startsWith('Apple Pay could not be initialized: ')), 'should log the failure');
+			});
 	});
 });
