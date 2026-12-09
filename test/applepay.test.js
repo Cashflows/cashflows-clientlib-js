@@ -21,6 +21,9 @@ function defineApplePaySession(sessions, capabilities) {
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// Apple's SDK defines this element; the tests never load the real SDK.
+const defineAppleButtonElement = () => window.customElements.define('apple-pay-button', class extends window.HTMLElement {});
+
 describe('ApplePay', function() {
 	// The first jsdom initialisation can be slow on a cold start.
 	this.timeout(60000);
@@ -62,6 +65,7 @@ describe('ApplePay', function() {
 
 	it('renders the Apple button with the given options and starts a session when it is clicked', function() {
 		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
+		defineAppleButtonElement();
 		let cashflows = new Cashflows('valid-token-mock', true);
 
 		let started = start(cashflows, { buttonStyle: 'white-outline', type: 'buy', locale: 'nl-NL' });
@@ -91,8 +95,24 @@ describe('ApplePay', function() {
 			});
 	});
 
+	it('renders a fallback button when the Apple button element is unavailable', function() {
+		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
+		let started = start(new Cashflows('valid-token-mock', true), {});
+
+		return wait(50)
+			.then(() => {
+				document.querySelector('script').dispatchEvent(new window.Event('load'));
+				return started;
+			})
+			.then(() => {
+				assert.equal(document.querySelectorAll('#apple-pay apple-pay-button').length, 0);
+				assert.equal(document.querySelectorAll('#apple-pay .cfbc-apple-pay-fallback').length, 1, 'should render the fallback button');
+			});
+	});
+
 	it('uses default button options', function() {
 		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
+		defineAppleButtonElement();
 		let started = start(new Cashflows('valid-token-mock', true), {});
 
 		return wait(50)
