@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 const CASHFLOWS_CLASSNAME_PREFIX = 'cf-';
 const CASHFLOWS_INTEGRATION_ENDPOINT = 'https://gateway-int.cashflows.com/';
 const CASHFLOWS_PRODUCTION_ENDPOINT = 'https://gateway.cashflows.com/';
+const CASHFLOWS_APPLEPAY_SDK_TIMEOUT = 10000;
 const CASHFLOWS_APPLEPAY_SDK_URL = 'https://applepay.cdn-apple.com/jsapi/1.latest/apple-pay-sdk.js';
 const CASHFLOWS_CARD_LIST_ITEM_TEMPLATE =
 	'<li class="' + CASHFLOWS_CLASSNAME_PREFIX + 'card-list-item">'
@@ -296,7 +297,7 @@ export function Cashflows(intentToken, isIntegration) {
 					session = new ApplePaySession(version, self._applePayElements.paymentData);
 				} catch (e) {
 					applePayElements.applePayEl.removeAttribute('disabled');
-					self._log('ApplePay session could not be created: ' + (e?.message ?? e));
+					self._applePayError('ApplePay session could not be created: ' + (e?.message ?? e));
 					return;
 				}
 
@@ -310,9 +311,10 @@ export function Cashflows(intentToken, isIntegration) {
 						.then(responseData => session.completeMerchantValidation(responseData))
 						.catch(error => {
 							session.completeMerchantValidation({});
-							// Allow the customer to retry.
+							// Allow the customer to retry. The checkout promise is not rejected, because a successful retry
+							// must still be able to resolve it; the host is notified by an event instead.
 							applePayElements.applePayEl.removeAttribute('disabled');
-							self._checkoutPromiseSettlers.reject(error.message)
+							self._applePayError(error.message);
 						});
 				};
 
@@ -339,7 +341,7 @@ export function Cashflows(intentToken, isIntegration) {
 					session.begin();
 				} catch (e) {
 					applePayElements.applePayEl.removeAttribute('disabled');
-					self._log('ApplePay session could not be started: ' + (e?.message ?? e));
+					self._applePayError('ApplePay session could not be started: ' + (e?.message ?? e));
 				}
 			// Capture phase, so the click is seen even if the rendered Apple button stops it from bubbling.
 			}, true);
@@ -363,10 +365,11 @@ export function Cashflows(intentToken, isIntegration) {
 						return self._apiRequest('post', 'payment/apple-pay/get-payment-request?token=' + self._intentToken)
 							.then(responseData => {
 								self._applePayElements.paymentData = responseData;
-								if (!window.ApplePaySession) {
+								if (!window.ApplePaySession || typeof ApplePaySession.applePayCapabilities !== 'function') {
 									return null;
 								}
-								return ApplePaySession.applePayCapabilities(responseData.partnerMerchantIdentifier)
+								return Promise.resolve()
+									.then(() => ApplePaySession.applePayCapabilities(responseData.partnerMerchantIdentifier))
 									.catch(e => {
 										self._log('Apple Pay capability check failed: ' + (e?.message ?? e));
 										return null;
@@ -389,9 +392,13 @@ export function Cashflows(intentToken, isIntegration) {
 										}
 									} else {
 										// Apple's element is unavailable (SDK missing), so render a lookalike button.
-										applePayButton = document.createElement('span');
+										// A native button target already is a button, so avoid nesting buttons.
+										applePayButton = document.createElement(applePayElements.applePayEl.tagName === 'BUTTON' ? 'span' : 'button');
+										if (applePayButton.tagName === 'BUTTON') {
+											applePayButton.setAttribute('type', 'button');
+										}
 										applePayButton.className = 'cfbc-apple-pay-fallback';
-										applePayButton.textContent = ' Pay';
+										applePayButton.textContent = 'Apple Pay';
 										var white = (buttonOptions.buttonStyle || 'black') === 'black';
 										applePayButton.style.cssText = 'display:flex;align-items:center;justify-content:center;width:100%;min-height:44px;'
 											+ 'border-radius:4px;cursor:pointer;font:600 20px -apple-system,Helvetica,Arial,sans-serif;'
@@ -411,18 +418,47 @@ export function Cashflows(intentToken, isIntegration) {
 		});
 	};
 
+	// Logs the failure and notifies the host page, so it can report it or offer another payment method.
+	self._applePayError = (message) => {
+		self._log(message);
+		window.dispatchEvent(new CustomEvent('cfbc:apple-pay-error', { detail: { message: message } }));
+	};
+
 	self._loadApplePaySdk = () => {
-		return new Promise(resolve => {
+		const ready = () => window.ApplePaySession && window.customElements && window.customElements.get('apple-pay-button');
+		if (ready()) {
+			return Promise.resolve();
+		}
+		if (self._applePaySdkPromise) {
+			return self._applePaySdkPromise;
+		}
+
+		const promise = new Promise(resolve => {
 			const script = document.createElement('script');
-			script.addEventListener('load', () => resolve(), { once: true });
+			// A stalled request must not block the checkout, so stop waiting after a while.
+			const timer = setTimeout(() => {
+				self._log('Apple Pay SDK load timed out.');
+				self._applePaySdkPromise = null;
+				resolve();
+			}, CASHFLOWS_APPLEPAY_SDK_TIMEOUT);
+			script.addEventListener('load', () => {
+				clearTimeout(timer);
+				resolve();
+			}, { once: true });
 			script.addEventListener('error', () => {
+				clearTimeout(timer);
 				self._log('Apple Pay SDK could not be loaded.');
+				// Clear the cache so a later attempt can retry.
+				self._applePaySdkPromise = null;
+				script.remove();
 				resolve();
 			}, { once: true });
 			script.src = CASHFLOWS_APPLEPAY_SDK_URL;
 			script.crossOrigin = 'anonymous';
 			document.head.appendChild(script);
 		});
+		self._applePaySdkPromise = promise;
+		return promise;
 	};
 
 	// https://developers.google.com/pay/api/web/guides/tutorial#supported-card-networks
