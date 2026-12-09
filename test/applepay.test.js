@@ -183,17 +183,17 @@ describe('ApplePay', function() {
 			});
 	});
 
-	it('keeps the button hidden and logs when ApplePay is unsupported', function() {
+	it('still offers ApplePay and logs when it is reported as unsupported', function() {
 		defineApplePaySession(sessions, 'applePayUnsupported');
 
 		return start(new Cashflows('valid-token-mock', true))
 			.then(() => {
-				assert.ok(document.querySelector('#apple-pay').hasAttribute('hidden'), 'should keep the button hidden');
-				assert.ok(logs.includes('Apple Pay is not supported on this device or merchant.'), 'should log the unsupported case');
+				assert.ok(!document.querySelector('#apple-pay').hasAttribute('hidden'), 'should show the button');
+				assert.ok(logs.includes('Apple Pay is reported as unsupported on this device or merchant; offering it anyway.'), 'should log the unsupported case');
 			});
 	});
 
-	it('logs and keeps the button hidden when the Apple SDK fails to load', function() {
+	it('still offers ApplePay and logs when the Apple SDK fails to load', function() {
 		let started = start(new Cashflows('valid-token-mock', true));
 
 		return wait(50)
@@ -202,19 +202,19 @@ describe('ApplePay', function() {
 				return started;
 			})
 			.then(() => {
-				assert.ok(document.querySelector('#apple-pay').hasAttribute('hidden'), 'should keep the button hidden');
+				assert.ok(!document.querySelector('#apple-pay').hasAttribute('hidden'), 'should show the button');
 				assert.ok(logs.includes('Apple Pay SDK could not be loaded.'), 'should log the load failure');
 				assert.ok(logs.includes('Apple Pay SDK loaded, but ApplePaySession is unavailable in this browser.'), 'should log the missing session');
 			});
 	});
 
-	it('logs when the capability check rejects', function() {
+	it('still offers ApplePay and logs when the capability check rejects', function() {
 		defineApplePaySession(sessions, new Error('capabilities failed'));
 
 		return start(new Cashflows('valid-token-mock', true))
 			.then(() => {
-				assert.ok(document.querySelector('#apple-pay').hasAttribute('hidden'), 'should keep the button hidden');
-				assert.ok(logs.includes('Apple Pay could not be initialized: capabilities failed'), 'should log the failure');
+				assert.ok(!document.querySelector('#apple-pay').hasAttribute('hidden'), 'should show the button');
+				assert.ok(logs.includes('Apple Pay capability check failed: capabilities failed'), 'should log the failure');
 			});
 	});
 

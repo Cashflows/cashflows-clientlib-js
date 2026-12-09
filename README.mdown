@@ -148,7 +148,8 @@ contact us at [customer-support@cashflows.com](mailto:customer-support@cashflows
 
 ### v1.0.52 ###
 
-* ApplePay: load Apple's Apple Pay JS SDK when `ApplePaySession` isn't available natively, so ApplePay also works in browsers other than Safari. Availability is determined with `ApplePaySession.applePayCapabilities`; the element stays hidden only when Apple reports `applePayUnsupported`.
+* ApplePay: load Apple's Apple Pay JS SDK when `ApplePaySession` isn't available natively, so ApplePay also works in browsers other than Safari. The element is shown once the payment request is available; `ApplePaySession.applePayCapabilities` is only logged and never hides it. If `ApplePaySession` is missing when the customer clicks, a `cfbc:apple-pay-unavailable` event is dispatched on `window`.
+* ApplePay: when `buttonOptions` is given and Apple's `<apple-pay-button>` element is unavailable, a lookalike fallback button is rendered.
 * ApplePay: the SDK load, `get-payment-request` and capability check now run as one step of `checkout()` and failures are logged instead of being silent. A failing step never fails the checkout.
 * ApplePay: the element is re-enabled when merchant validation fails, so the customer can retry.
 * ApplePay: added the optional `buttonOptions` parameter to `initApplePay` to render Apple's official button.

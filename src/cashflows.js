@@ -276,13 +276,29 @@ export function Cashflows(intentToken, isIntegration) {
 				}
 
 				// Elements other than a button don't block clicks when disabled, so prevent a second session.
-				if (applePayElements.applePayEl.hasAttribute('disabled') || !window.ApplePaySession) {
+				if (applePayElements.applePayEl.hasAttribute('disabled')) {
 					return;
 				}
 
+				if (!window.ApplePaySession) {
+					self._log('ApplePay is not available in this browser.');
+					window.dispatchEvent(new Event('cfbc:apple-pay-unavailable'));
+					return;
+				}
+
+				self._log('ApplePay button clicked.');
 				applePayElements.applePayEl.setAttribute('disabled', '');
 
-				var session = new ApplePaySession(1, self._applePayElements.paymentData);
+				var session;
+				try {
+					// Apple's SDK in third-party browsers may not support the oldest version, so use the newest we need.
+					var version = ApplePaySession.supportsVersion && ApplePaySession.supportsVersion(3) ? 3 : 1;
+					session = new ApplePaySession(version, self._applePayElements.paymentData);
+				} catch (e) {
+					applePayElements.applePayEl.removeAttribute('disabled');
+					self._log('ApplePay session could not be created: ' + (e?.message ?? e));
+					return;
+				}
 
 				session.onvalidatemerchant = event => {
 					// This is called by Apple with some data that we need to process server side.
@@ -319,8 +335,14 @@ export function Cashflows(intentToken, isIntegration) {
 					}), 2000);
 				};
 
-				session.begin();
-			});
+				try {
+					session.begin();
+				} catch (e) {
+					applePayElements.applePayEl.removeAttribute('disabled');
+					self._log('ApplePay session could not be started: ' + (e?.message ?? e));
+				}
+			// Capture phase, so the click is seen even if the rendered Apple button stops it from bubbling.
+			}, true);
 
 			self._applePayElements = applePayElements;
 
@@ -334,29 +356,46 @@ export function Cashflows(intentToken, isIntegration) {
 					.then(() => {
 						if (!window.ApplePaySession) {
 							self._log('Apple Pay SDK loaded, but ApplePaySession is unavailable in this browser.');
-							return;
 						}
 
+						// ApplePay is always offered once the payment request is available. The capability check is informational
+						// only: it is logged, but it never hides the element.
 						return self._apiRequest('post', 'payment/apple-pay/get-payment-request?token=' + self._intentToken)
 							.then(responseData => {
 								self._applePayElements.paymentData = responseData;
-								return ApplePaySession.applePayCapabilities(responseData.partnerMerchantIdentifier);
+								if (!window.ApplePaySession) {
+									return null;
+								}
+								return ApplePaySession.applePayCapabilities(responseData.partnerMerchantIdentifier)
+									.catch(e => {
+										self._log('Apple Pay capability check failed: ' + (e?.message ?? e));
+										return null;
+									});
 							})
 							.then(capabilities => {
-								// ApplePay is offered unless it is reported as unsupported. 'paymentCredentialStatusUnknown' is
-								// returned by third-party browsers and ApplePay should still be offered there.
-								if (capabilities.paymentCredentialStatus === 'applePayUnsupported') {
-									self._log('Apple Pay is not supported on this device or merchant.');
-									return;
+								if (capabilities && capabilities.paymentCredentialStatus === 'applePayUnsupported') {
+									self._log('Apple Pay is reported as unsupported on this device or merchant; offering it anyway.');
 								}
 
-								if (buttonOptions && !applePayElements.applePayEl.querySelector('apple-pay-button')) {
+								if (buttonOptions && !applePayElements.applePayEl.querySelector('apple-pay-button, .cfbc-apple-pay-fallback')) {
 									// A click on the rendered button bubbles up to the target element, which starts the payment session.
-									var applePayButton = document.createElement('apple-pay-button');
-									applePayButton.setAttribute('buttonstyle', buttonOptions.buttonStyle || 'black');
-									applePayButton.setAttribute('type', buttonOptions.type || 'plain');
-									if (buttonOptions.locale) {
-										applePayButton.setAttribute('locale', buttonOptions.locale);
+									var applePayButton;
+									if (window.customElements && window.customElements.get('apple-pay-button')) {
+										applePayButton = document.createElement('apple-pay-button');
+										applePayButton.setAttribute('buttonstyle', buttonOptions.buttonStyle || 'black');
+										applePayButton.setAttribute('type', buttonOptions.type || 'plain');
+										if (buttonOptions.locale) {
+											applePayButton.setAttribute('locale', buttonOptions.locale);
+										}
+									} else {
+										// Apple's element is unavailable (SDK missing), so render a lookalike button.
+										applePayButton = document.createElement('span');
+										applePayButton.className = 'cfbc-apple-pay-fallback';
+										applePayButton.textContent = ' Pay';
+										var white = (buttonOptions.buttonStyle || 'black') === 'black';
+										applePayButton.style.cssText = 'display:flex;align-items:center;justify-content:center;width:100%;min-height:44px;'
+											+ 'border-radius:4px;cursor:pointer;font:600 20px -apple-system,Helvetica,Arial,sans-serif;'
+											+ 'box-sizing:border-box;border:1px solid #000;background:' + (white ? '#000' : '#fff') + ';color:' + (white ? '#fff' : '#000');
 									}
 									applePayElements.applePayEl.appendChild(applePayButton);
 								}
