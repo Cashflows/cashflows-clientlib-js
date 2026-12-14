@@ -128,12 +128,10 @@ describe('ApplePay', function() {
 			});
 	});
 
-	it('re-enables the target and dispatches an event when the sheet is cancelled', function() {
+	it('re-enables the target when the sheet is cancelled', function() {
 		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
 		let cashflows = new Cashflows('valid-token-mock', true);
-		let events = 0;
 		let settled = false;
-		window.addEventListener('cfbc:apple-pay-cancelled', () => events++);
 
 		return cashflows.initApplePay('#apple-pay')
 			.then(() => {
@@ -147,18 +145,15 @@ describe('ApplePay', function() {
 
 				sessions[0].oncancel();
 				assert.ok(!target.hasAttribute('disabled'), 'should re-enable the target');
-				assert.equal(events, 1, 'should dispatch the cancelled event once');
 				return wait(50);
 			})
 			.then(() => assert.ok(!settled, 'should not settle the checkout promise'));
 	});
 
-	it('re-enables the target and notifies the host after a merchant validation failure without rejecting the checkout', function() {
+	it('re-enables the target after a merchant validation failure without rejecting the checkout', function() {
 		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
 		let cashflows = new Cashflows('valid-token-mock', true);
 		let settled = false;
-		let errors = [];
-		window.addEventListener('cfbc:apple-pay-error', event => errors.push(event.detail.message));
 
 		return cashflows.initApplePay('#apple-pay')
 			.then(() => {
@@ -172,18 +167,15 @@ describe('ApplePay', function() {
 				return wait(100).then(() => {
 					assert.ok(!target.hasAttribute('disabled'), 'should re-enable the target so the customer can retry');
 					assert.deepEqual(sessions[0].merchantValidation, {}, 'should complete the merchant validation with an empty object');
-					assert.equal(errors.length, 1, 'should notify the host');
 					assert.ok(!settled, 'should keep the checkout pending so a retry can succeed');
 				});
 			});
 	});
 
-	it('notifies the host when the session cannot be created', function() {
+	it('re-enables the target when the session cannot be created', function() {
 		defineApplePaySession(sessions, 'paymentCredentialsAvailable');
 		window.ApplePaySession = global.ApplePaySession = class { constructor() { throw new Error('boom'); } };
 		let cashflows = new Cashflows('valid-token-mock', true);
-		let errors = [];
-		window.addEventListener('cfbc:apple-pay-error', event => errors.push(event.detail.message));
 
 		return cashflows.initApplePay('#apple-pay')
 			.then(() => {
@@ -194,7 +186,6 @@ describe('ApplePay', function() {
 				let target = document.querySelector('#apple-pay');
 				target.click();
 				assert.ok(!target.hasAttribute('disabled'), 'should re-enable the target');
-				assert.deepEqual(errors, ['ApplePay session could not be created: boom']);
 			});
 	});
 

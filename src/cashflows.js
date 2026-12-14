@@ -283,7 +283,6 @@ export function Cashflows(intentToken, isIntegration) {
 
 				if (!window.ApplePaySession) {
 					self._log('ApplePay is not available in this browser.');
-					window.dispatchEvent(new Event('cfbc:apple-pay-unavailable'));
 					return;
 				}
 
@@ -312,18 +311,16 @@ export function Cashflows(intentToken, isIntegration) {
 						.catch(error => {
 							session.completeMerchantValidation({});
 							// Allow the customer to retry. The checkout promise is not rejected, because a successful retry
-							// must still be able to resolve it; the host is notified by an event instead.
+							// must still be able to resolve it.
 							applePayElements.applePayEl.removeAttribute('disabled');
 							self._applePayError(error.message);
 						});
 				};
 
-				// The customer closed the payment sheet: allow a retry and notify the host page. The checkout promise
-				// is intentionally left untouched.
+				// The customer closed the payment sheet: allow a retry. The checkout promise is intentionally left untouched.
 				session.oncancel = () => {
 					applePayElements.applePayEl.removeAttribute('disabled');
 					self._log('ApplePay was cancelled by the user.');
-					window.dispatchEvent(new Event('cfbc:apple-pay-cancelled'));
 				};
 
 				session.onpaymentauthorized = event => {
@@ -418,10 +415,8 @@ export function Cashflows(intentToken, isIntegration) {
 		});
 	};
 
-	// Logs the failure and notifies the host page, so it can report it or offer another payment method.
 	self._applePayError = (message) => {
 		self._log(message);
-		window.dispatchEvent(new CustomEvent('cfbc:apple-pay-error', { detail: { message: message } }));
 	};
 
 	self._loadApplePaySdk = () => {
