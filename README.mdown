@@ -89,10 +89,6 @@ Optionally pass `buttonOptions` as the second parameter to have the library rend
 cashflows.initApplePay('#apple-pay', { buttonStyle: 'black', type: 'plain' });
 ```
 
-### Cancellation ###
-
-When the customer closes the Apple Pay sheet without paying, the target element is enabled again so the customer can retry. The promise returned by `checkout()` is not settled.
-
 ## Examples ##
 
 There are examples on how to generate a payment intent in the examples folder.
